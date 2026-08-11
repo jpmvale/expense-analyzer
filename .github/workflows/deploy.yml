@@ -115,10 +115,56 @@ jobs:
           ssh-keygen -y -f ~/.ssh/deploy > /dev/null \
             || { echo "::error::a chave privada em VPS_DEPLOY_KEY está malformada"; exit 1; }
 
-          ssh-keyscan -H "$MAQUINA" >> ~/.ssh/known_hosts 2>/dev/null
-
           # A chave está presa a um forced command na VPS: este texto chega em
           # SSH_ORIGINAL_COMMAND e é validado lá contra uma lista fechada de
           # apps e um regex de sha. Não é um shell.
-          ssh -i ~/.ssh/deploy -o IdentitiesOnly=yes -o BatchMode=yes \
-            deploy@"$MAQUINA" "expense-analyzer ${{ steps.sha.outputs.tag }}"
+          #
+          # O script do outro lado sobe, confere pela URL pública e reverte
+          # sozinho se a verificação falhar — saindo com erro mesmo após
+          # reverter, para este passo ficar vermelho.
+          #
+          # Tentativas: o que falha aqui é a REDE entre o runner e a VPS, e ela
+          # falha de forma intermitente. Em 09/08/2026 dois deploys do coda
+          # morreram no keyscan enquanto um terceiro, minutos antes, conectou e
+          # autenticou normalmente — o auth.log da VPS não registrou UMA linha
+          # nas janelas que falharam, então o pacote nem chegou. Não é o sshd,
+          # não é o fail2ban e não é a máquina: ela servia HTTP o tempo todo.
+          #
+          # Só o que NÃO CHEGOU é repetido. Erro do script remoto sai na
+          # primeira, porque repetir uma falha real de deploy é como ela vira
+          # verde por insistência.
+          conectar() {
+            rm -f ~/.ssh/known_hosts
+            ssh-keyscan -H "$MAQUINA" >> ~/.ssh/known_hosts 2>/dev/null || return 255
+            [ -s ~/.ssh/known_hosts ] || return 255
+            set +e
+            ssh -i ~/.ssh/deploy -o IdentitiesOnly=yes -o BatchMode=yes \
+              -o ConnectTimeout=15 \
+              deploy@"$MAQUINA" "expense-analyzer ${{ steps.sha.outputs.tag }}"
+            local c=$?
+            set -e
+            return $c
+          }
+
+          for tentativa in 1 2 3; do
+            set +e
+            conectar
+            CODIGO=$?
+            set -e
+            if [ "$CODIGO" -ne 255 ]; then break; fi
+            if [ "$tentativa" -lt 3 ]; then
+              echo "::warning::tentativa ${tentativa} não alcançou a VPS (rede); repetindo em $((tentativa * 15))s"
+              sleep $((tentativa * 15))
+            fi
+          done
+
+          if [ "$CODIGO" -eq 0 ]; then
+            exit 0
+          fi
+
+          if [ "$CODIGO" -eq 255 ]; then
+            echo "::error::as 3 tentativas não alcançaram a VPS (código 255): a conexão não se estabeleceu, ou o keyscan não obteve a chave de host. A máquina pode estar servindo HTTP normalmente e ainda assim inacessível na porta 22."
+          else
+            echo "::error::a VPS recusou ou falhou no deploy de '${{ steps.sha.outputs.tag }}' (código $CODIGO do comando remoto). Se não há saída acima, o forced command da VPS engoliu o próprio log — veja-o na máquina."
+          fi
+          exit "$CODIGO"
