@@ -5,6 +5,12 @@
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Expense Analyzer</title>
+    <!--
+      Métricas de acesso (pulso, o Umami da VPS). O Caddy serve /p.js e a coleta em /api/p nesta
+      mesma origem, por isso a CSP não precisa de nada novo. `data-exclude-search`: query string
+      (convite, token de link) não vai para as métricas.
+    -->
+    <script defer src="/p.js" data-website-id="db13d387-aa17-4edd-b8ff-d9f5451e6bfd" data-domains="expenses.imp-software.cloud" data-exclude-search="true"></script>
   </head>
   <body>
     <div id="root"></div>
