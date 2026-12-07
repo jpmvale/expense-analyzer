@@ -36,13 +36,40 @@ if [ "$TAMANHO" -lt 2048 ]; then
   exit 1
 fi
 
-# Confere que o tar abre e traz os .bson esperados, em vez de confiar no
-# exit code do pipe.
-if ! tar tzf "$ARQUIVO" | grep -q "${BANCO}/purchases.bson"; then
-  echo "[$(date -Is)] ERRO: backup sem purchases.bson — removendo" >&2
-  rm -f "$ARQUIVO"
+# Confere que o tar abre e traz os .bson esperados.
+#
+# A listagem é capturada antes de ser filtrada porque o pipe apagava a diferença
+# entre "o backup está ruim" e "não deu para conferir o backup" — mesma mensagem
+# para duas coisas que pedem reações opostas. Ver `backup-coda.sh`, onde isso
+# custou um diagnóstico em 08/08/2026.
+set +e
+LISTAGEM=$(tar tzf "$ARQUIVO" 2>&1)
+CODIGO_LISTA=$?
+set -e
+
+# Recusado não é apagado: o arquivo é a evidência de qual dos dois casos foi.
+quarentena() {
+  mv -f "$ARQUIVO" "${ARQUIVO}.rejeitado"
+  echo "  backup preservado em ${ARQUIVO}.rejeitado" >&2
+}
+
+if [ "$CODIGO_LISTA" -ne 0 ]; then
+  echo "[$(date -Is)] ERRO: a VERIFICAÇÃO falhou — tar tzf saiu com ${CODIGO_LISTA}." >&2
+  echo "  Isto não diz que o backup está ruim, diz que não foi possível conferir." >&2
+  echo "${LISTAGEM}" | tail -5 | sed 's/^/    /' >&2
+  quarentena
   exit 1
 fi
+
+if ! grep -q "${BANCO}/purchases.bson" <<< "$LISTAGEM"; then
+  echo "[$(date -Is)] ERRO: backup sem ${BANCO}/purchases.bson." >&2
+  echo "  $(grep -c '\.bson$' <<< "$LISTAGEM") arquivo(s) .bson no tar:" >&2
+  grep '\.bson$' <<< "$LISTAGEM" | sed 's/^/    /' >&2
+  quarentena
+  exit 1
+fi
+
+find "$DESTINO" -name "${BANCO}_*.tar.gz.rejeitado" -type f -mtime +7 -delete
 
 find "$DESTINO" -name "${BANCO}_*.tar.gz" -type f -mtime "+${RETENCAO_DIAS}" -delete
 
@@ -50,8 +77,8 @@ find "$DESTINO" -name "${BANCO}_*.tar.gz" -type f -mtime "+${RETENCAO_DIAS}" -de
 # contra perder a máquina, que é onde ele mora. Roda DEPOIS da validação e da
 # retenção: se o envio falhar, o dump do dia já está seguro em disco e o erro
 # sai alto, em vez de virar um backup que ninguém sabe que não existe.
-if ! "${HOME}/bin/enviar-r2.sh" "$ARQUIVO" "expense-analyzer/$(basename "$ARQUIVO")" "$RETENCAO_DIAS"; then
-  echo "[$(date -Is)] ERRO: backup local ok, mas o envio ao R2 falhou" >&2
+if ! "${HOME}/bin/cifrar-enviar-r2.sh" "$ARQUIVO" "expense-analyzer/$(basename "$ARQUIVO")" "$RETENCAO_DIAS"; then
+  echo "[$(date -Is)] ERRO: backup local ok, mas o envio cifrado ao R2 falhou (nada saiu em claro)" >&2
   exit 1
 fi
 
